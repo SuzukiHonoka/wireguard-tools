@@ -292,6 +292,17 @@ set_endpoint_direct_route() {
 	ENDPOINTS=( "${added[@]}" )
 }
 
+update_dns_setting() {
+	local service="$1" setting="$2" current desired
+	shift 2
+	current="$(cmd networksetup "-get$setting" "$service")" || return 1
+	case "$current" in
+		"There aren't any DNS Servers set on $service."|"There aren't any Search Domains set on $service.") current=Empty ;;
+	esac
+	desired="$(printf '%s\n' "$@")"
+	[[ $current == "$desired" ]] || cmd networksetup "-set$setting" "$service" "$@"
+}
+
 set_dns() {
 	collect_new_service_dns
 	local service response
@@ -299,11 +310,11 @@ set_dns() {
 		while read -r response; do
 			[[ $response == *Error* ]] && echo "$response" >&2
 		done < <(
-			cmd networksetup -setdnsservers "$service" "${DNS[@]}"
+			update_dns_setting "$service" dnsservers "${DNS[@]}"
 			if [[ ${#DNS_SEARCH[@]} -eq 0 ]]; then
-				cmd networksetup -setsearchdomains "$service" Empty
+				update_dns_setting "$service" searchdomains Empty
 			else
-				cmd networksetup -setsearchdomains "$service" "${DNS_SEARCH[@]}"
+				update_dns_setting "$service" searchdomains "${DNS_SEARCH[@]}"
 			fi
 		)
 	done
@@ -315,8 +326,8 @@ del_dns() {
 		while read -r response; do
 			[[ $response == *Error* ]] && echo "$response" >&2
 		done < <(
-			cmd networksetup -setdnsservers "$service" ${SERVICE_DNS["$service"]} || true
-			cmd networksetup -setsearchdomains "$service" ${SERVICE_DNS_SEARCH["$service"]} || true
+			update_dns_setting "$service" dnsservers ${SERVICE_DNS["$service"]} || true
+			update_dns_setting "$service" searchdomains ${SERVICE_DNS_SEARCH["$service"]} || true
 		)
 	done
 }
@@ -333,7 +344,7 @@ monitor_daemon() {
 	# then too. That function should be able to gracefully cleanup if the
 	# endpoints change.
 	while read -u 19 -r event; do
-		[[ $event == RTM_* ]] || continue
+		[[ $event == RTM_* && $event != RTM_GET:* && $event != RTM_MISS:* && $event != RTM_LOSING:* ]] || continue
 		ifconfig "$REAL_INTERFACE" >/dev/null 2>&1 || break
 		[[ $AUTO_ROUTE4 -eq 1 || $AUTO_ROUTE6 -eq 1 ]] && set_endpoint_direct_route
 		[[ -z $MTU ]] && set_mtu
